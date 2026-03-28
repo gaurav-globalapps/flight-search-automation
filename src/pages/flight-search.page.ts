@@ -123,6 +123,10 @@ export class FlightSearchPage extends BasePage {
     }
   }
 
+  /**
+   * Navigate the calendar to the target month and click the date cell.
+   * Works for both one-way and round trip calendars.
+   */
   async selectDate(date: Date): Promise<void> {
     const calendarBody = this.page.locator(
       '[data-ui-name="calendar_body"]'
@@ -135,6 +139,14 @@ export class FlightSearchPage extends BasePage {
       await this.page.waitForTimeout(500);
     }
 
+    await this.navigateToDateAndClick(date);
+  }
+
+  /**
+   * Core calendar navigation: scrolls to the correct month and clicks the day.
+   * Extracted so it can be reused for both departure and return date picks.
+   */
+  private async navigateToDateAndClick(date: Date): Promise<void> {
     const targetDay = getDayOfMonth(date);
 
     // Build the data-date attribute for direct click attempt
@@ -194,14 +206,48 @@ export class FlightSearchPage extends BasePage {
     await this.searchButton.click();
   }
 
+  /**
+   * Search flights as a ONE-WAY trip (single date).
+   * Explicitly selects one-way mode first so the calendar
+   * doesn't wait for a return date pick.
+   */
   async searchFlights(
     origin: string,
     destination: string,
     date: Date
   ): Promise<void> {
+    await this.selectOneWay();
     await this.enterOrigin(origin);
     await this.enterDestination(destination);
     await this.selectDate(date);
+    await this.clickSearch();
+  }
+
+  /**
+   * Search flights as a ROUND TRIP (departure + return dates).
+   * Booking.com's round trip calendar stays open after the first date pick
+   * and waits for a second click to set the return date.
+   */
+  async searchRoundTripFlights(
+    origin: string,
+    destination: string,
+    departureDate: Date,
+    returnDate: Date
+  ): Promise<void> {
+    await this.selectRoundTrip();
+    await this.enterOrigin(origin);
+    await this.enterDestination(destination);
+
+    // Open the calendar and pick the departure date
+    await this.selectDate(departureDate);
+
+    // Calendar stays open in round trip mode — now pick the return date
+    await this.page.waitForTimeout(500);
+    await this.navigateToDateAndClick(returnDate);
+
+    // Wait a moment for the calendar to close after both dates are selected
+    await this.page.waitForTimeout(500);
+
     await this.clickSearch();
   }
 

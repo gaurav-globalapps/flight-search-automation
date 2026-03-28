@@ -6,6 +6,7 @@ export interface FlightSearchData {
   destination: string;
   destinationAirport: string;
   date: Date;
+  returnDate?: Date;
   passengers?: number;
   description: string;
 }
@@ -37,6 +38,27 @@ export const flightRoutes: FlightSearchData[] = [
   },
 ];
 
+export const roundTripRoutes: FlightSearchData[] = [
+  {
+    origin: "New Delhi",
+    originAirport: "DEL",
+    destination: "Mumbai",
+    destinationAirport: "BOM",
+    date: getDateFromToday(3),
+    returnDate: getDateFromToday(7),
+    description: "DEL to BOM - Round trip (3 days out, return 7 days out)",
+  },
+  {
+    origin: "Bangalore",
+    originAirport: "BLR",
+    destination: "Kolkata",
+    destinationAirport: "CCU",
+    date: getDateFromToday(5),
+    returnDate: getDateFromToday(10),
+    description: "BLR to CCU - Round trip (5 days out, return 10 days out)",
+  },
+];
+
 export const invalidSearchData = {
   emptyOrigin: {
     origin: "",
@@ -53,3 +75,4 @@ export const invalidSearchData = {
     description: "Invalid airport/city name",
   },
 };
+
