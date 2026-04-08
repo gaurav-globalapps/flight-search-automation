@@ -5,12 +5,10 @@ export default defineConfig({
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 1,
-  workers: 1,
-  reporter: [
-    ["html", { open: "never" }],
-    ["list"],
-    ["json", { outputFile: "test-results/results.json" }],
-  ],
+  workers: process.env.CI ? 2 : 1,
+  reporter: process.env.CI
+    ? [["blob"], ["github"], ["list"]]
+    : [["html", { open: "never" }], ["list"], ["json", { outputFile: "test-results/results.json" }]],
   use: {
     baseURL: "https://www.booking.com/flights/index.en-gb.html",
     trace: "on-first-retry",

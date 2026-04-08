@@ -1,0 +1,221 @@
+name: Playwright E2E Tests
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+  # Allow manual trigger with configurable options
+  workflow_dispatch:
+    inputs:
+      project:
+        description: "Browser project to run"
+        required: false
+        default: "chromium"
+        type: choice
+        options:
+          - chromium
+          - firefox
+          - all
+      tag:
+        description: "Test tag filter (e.g. @smoke, @critical, @regression)"
+        required: false
+        default: ""
+        type: string
+
+# Cancel in-progress runs on the same branch to save CI minutes
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: true
+  NODE_VERSION: "20"
+
+jobs:
+  # ─────────────────────────────────────────────────────────
+  # Stage 1: Install dependencies and cache browser binaries
+  # ─────────────────────────────────────────────────────────
+  install:
+    name: Install & Cache
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: "npm"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Get Playwright version for cache key
+        id: pw-version
+        run: echo "version=$(npx playwright --version | awk '{print $2}')" >> $GITHUB_OUTPUT
+
+      # Cache Playwright browser binaries — this is the key optimization.
+      # Without this, `playwright install` downloads ~400MB+ on every run.
+      - name: Cache Playwright browsers
+        id: cache-browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browsers-${{ runner.os }}-${{ steps.pw-version.outputs.version }}
+
+      - name: Install Playwright browsers (on cache miss)
+        if: steps.cache-browsers.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium firefox
+
+      - name: Install system dependencies (on cache hit)
+        if: steps.cache-browsers.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium firefox
+
+  # ─────────────────────────────────────────────────────────
+  # Stage 2: Run tests with sharding for parallel execution
+  # ─────────────────────────────────────────────────────────
+  test:
+    name: "Test (Shard ${{ matrix.shard }}/${{ strategy.job-total }})"
+    needs: install
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Split tests across 3 shards for parallel execution.
+        # Playwright distributes test files evenly across shards.
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: "npm"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Get Playwright version for cache key
+        id: pw-version
+        run: echo "version=$(npx playwright --version | awk '{print $2}')" >> $GITHUB_OUTPUT
+
+      - name: Restore cached Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browsers-${{ runner.os }}-${{ steps.pw-version.outputs.version }}
+
+      - name: Install system dependencies
+        run: npx playwright install-deps chromium firefox
+
+      # Determine which project and tag to run
+      - name: Set test parameters
+        id: params
+        run: |
+          PROJECT="${{ github.event.inputs.project || 'chromium' }}"
+          TAG="${{ github.event.inputs.tag || '' }}"
+
+          EXTRA_ARGS=""
+          if [ "$PROJECT" != "all" ]; then
+            EXTRA_ARGS="--project=$PROJECT"
+          fi
+          if [ -n "$TAG" ]; then
+            EXTRA_ARGS="$EXTRA_ARGS --grep $TAG"
+          fi
+          echo "extra_args=$EXTRA_ARGS" >> $GITHUB_OUTPUT
+
+      - name: Run Playwright tests (Shard ${{ matrix.shard }}/3)
+        run: |
+          npx playwright test \
+            --shard=${{ matrix.shard }}/3 \
+            ${{ steps.params.outputs.extra_args }}
+
+      # Upload per-shard artifacts for the merge step
+      - name: Upload blob report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: blob-report-${{ matrix.shard }}
+          path: blob-report/
+          retention-days: 7
+
+      - name: Upload test results (traces, screenshots, videos)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.shard }}
+          path: test-results/
+          retention-days: 7
+
+  # ─────────────────────────────────────────────────────────
+  # Stage 3: Merge shard reports into a single HTML report
+  # ─────────────────────────────────────────────────────────
+  report:
+    name: Merge & Publish Report
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: "npm"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Download all blob reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: blob-report-*
+          path: all-blob-reports
+          merge-multiple: true
+
+      - name: Merge shard reports into HTML
+        run: npx playwright merge-reports --reporter html ./all-blob-reports
+
+      - name: Upload merged HTML report
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 30
+
+  # ─────────────────────────────────────────────────────────
+  # Stage 4: Smoke test gate for PRs
+  # ─────────────────────────────────────────────────────────
+  smoke-gate:
+    name: Smoke Test Gate
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: "npm"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Get Playwright version for cache key
+        id: pw-version
+        run: echo "version=$(npx playwright --version | awk '{print $2}')" >> $GITHUB_OUTPUT
+
+      - name: Restore cached Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browsers-${{ runner.os }}-${{ steps.pw-version.outputs.version }}
+
+      - name: Install system dependencies
+        run: npx playwright install-deps chromium
+
+      # On PRs, run only @smoke + @critical tagged tests as a fast gate
+      - name: Run smoke tests
+        run: npx playwright test --project=chromium --grep "@smoke|@critical"
